@@ -133,3 +133,105 @@ Before and after generating a VOBOT D1 app, check:
 - whether upload instructions mention the `apps` directory
 - whether the user is reminded to press `Ctrl+D`
 - whether debugging points the user to Thonny logs
+
+## 11. Verified BLE NUS Notes From Local Probe Repos
+
+These notes come from the local VOBOT D1 BLE NUS probe and probe-upload projects. Treat them as the verified baseline for BLE JSON control, probing, and approval UI behavior.
+
+### BLE identity
+
+- device name: `Claude D1 Buddy`
+- example app names: `Claude BLE Buddy`, `Claude BLE Probe`
+- NUS service UUID: `6e400001-b5a3-f393-e0a9-e50e24dcca9e`
+- RX characteristic UUID: `6e400002-b5a3-f393-e0a9-e50e24dcca9e`
+- TX characteristic UUID: `6e400003-b5a3-f393-e0a9-e50e24dcca9e`
+
+### Stable BLE implementation decisions
+
+- Use raw `bluetooth.BLE()` for the known-good RX path.
+- Do not use the old `aioble.Characteristic(...).written()` RX path for this baseline.
+- Register the NUS service with `gatts_register_services()` only once per VM lifecycle.
+- Cache the BLE object and RX/TX handles in `builtins` so app re-entry can reuse them.
+- Use `_IRQ_GATTS_WRITE` plus `gatts_read(rx_handle)` for RX.
+- Use `gatts_notify()` for TX.
+- Set the RX characteristic buffer to `1024` bytes in append mode when possible.
+- During normal app stop, disconnect active centrals, stop advertising, clear IRQ handlers, and clean UI state.
+- Do not call `ble.active(False)` during normal app stop for this baseline.
+- Repeated GATT registration can freeze the app or create service-busy behavior such as `ERR 16`.
+
+### Advertising constraints
+
+- Set `gap_name` before starting advertising.
+- Prefer primary/name-only advertising with payload under 31 bytes.
+- Let the central discover the NUS service through GATT discovery after it connects.
+- Assume only one central should be connected at a time.
+- If the device appears as `ESP32`, check the GAP name setup and fully restart after upload.
+
+### Wire protocol
+
+- Use newline-delimited UTF-8 JSON over NUS.
+- RX should accumulate bytes until a full line is available.
+- Split received data on `\n` or `\r`.
+- Decode each complete line as UTF-8 and parse it as JSON.
+- TX should JSON-encode each response and append `\n`.
+- Chunk notifications at about `100` bytes.
+
+### Supported command and approval shapes
+
+Common incoming commands:
+- `{"cmd":"status"}` returns a structured status ack.
+- `name`, `owner`, and `unpair` can return simple `ok: true` acks.
+- JSON containing `prompt.id` activates approval UI mode.
+
+Status responses should include fields such as:
+- `ack`
+- `ok`
+- `n`
+- `data`
+
+Approval responses use:
+
+```json
+{"cmd":"permission","id":"<prompt id>","decision":"once"}
+```
+
+or:
+
+```json
+{"cmd":"permission","id":"<prompt id>","decision":"deny"}
+```
+
+### Button mapping
+
+- rotate left / left key: `19`
+- rotate right / right key: `20`
+- enter / press key: `10`
+- back key: `27`
+- duplicate/system back key: `411`, ignore it
+
+In approval mode, rotation toggles approve/deny and press confirms the selected decision. Without an active prompt, press can send a status response.
+
+### Screen and UI behavior
+
+- Prefer `peripherals.screen.screen_resolution` when available.
+- Use `320x240` as the active baseline fallback resolution.
+- Treat the older `240x135` fallback from broken diagnostics as historical, not the default for new code.
+- Size LVGL labels from the available screen width.
+- Use circular scrolling for long text.
+- Known usable fonts include `font_ascii_bold_22`, `font_ascii_18`, and `font_ascii_14`.
+
+### Verified test workflows
+
+- Web Bluetooth test: serve the probe folder with `python3 -m http.server 8844`, then open `web_ble_test.html` from the local server.
+- Python/Bleak probe: run `.venv-ble/bin/python -u d1_ble_probe.py` from the probe project.
+- Claude Code wrapper: run `run_claude_d1_buddy.sh` from the probe project.
+- On macOS, run Bluetooth/CoreBluetooth probes from Terminal or iTerm when permission prompts matter; automation subprocesses can hit TCC permission issues.
+- For Claude Code approval control, AppleScript/System Events successfully injected selected CLI responses into Terminal. Raw PTY byte writes were not reliable.
+
+### Not verified by these local projects
+
+Do not claim these are supported by the verified baseline unless a separate device test proves them:
+- BLE OTA
+- BLE file upload
+- chunk retransmission protocol
+- measured BLE throughput tuning

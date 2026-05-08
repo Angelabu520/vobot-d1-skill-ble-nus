@@ -1,6 +1,6 @@
 ---
 name: vobot-d1-python-app-builder
-description: This skill should be used when the user asks to build a VOBOT D1 Python mini app, create a VOBOT D1 application, write a Python program that runs on VOBOT D1, create a VOBOT D1 mini app, deploy a Python app to VOBOT D1, or needs help with VOBOT D1 developer mode, Thonny setup, app folder structure, resource paths, upload, restart, or debugging.
+description: This skill should be used when the user asks to build a VOBOT D1 Python mini app, create a VOBOT D1 application, write a Python program that runs on VOBOT D1, create a VOBOT D1 mini app, deploy a Python app to VOBOT D1, build or debug a BLE Nordic UART Service (NUS) app, Claude D1 Buddy approval/control UI, BLE probe, or needs help with VOBOT D1 developer mode, Thonny setup, app folder structure, resource paths, upload, restart, or debugging.
 version: 0.1.0
 ---
 
@@ -32,6 +32,63 @@ Before writing code, confirm these details from the user's request:
 If the request is incomplete, ask the 2-3 most important follow-up questions before generating code.
 
 ## Rules You Must Follow
+
+### Verified BLE NUS Baseline For VOBOT D1
+
+When generating or modifying a VOBOT D1 BLE Nordic UART Service app, preserve this verified baseline unless the user explicitly asks for a different experiment.
+
+Scope:
+- This baseline covers BLE NUS JSON control, probing, and approval UI flows.
+- Do not present BLE OTA, BLE file upload, chunk retransmission, or throughput tuning as verified capabilities from this baseline.
+
+BLE identity:
+- device name: `Claude D1 Buddy`
+- example app names: `Claude BLE Buddy`, `Claude BLE Probe`
+- NUS service UUID: `6e400001-b5a3-f393-e0a9-e50e24dcca9e`
+- NUS RX UUID: `6e400002-b5a3-f393-e0a9-e50e24dcca9e`
+- NUS TX UUID: `6e400003-b5a3-f393-e0a9-e50e24dcca9e`
+
+Stable BLE implementation rules:
+- Use raw `bluetooth.BLE()` for this RX baseline, not `aioble`.
+- Capture RX with `_IRQ_GATTS_WRITE` and `gatts_read(rx_handle)`.
+- Send TX responses with `gatts_notify`.
+- Register the NUS GATT service only once per VM lifecycle; cache the BLE object and handles in `builtins` for app re-entry.
+- Repeated `gatts_register_services()` can freeze the app or lead to service-busy behavior such as `ERR 16`.
+- During normal `on_stop()`, do not call `ble.active(False)`; disconnect, stop advertising, clear IRQ handlers, and clean UI state instead.
+
+Advertising rules:
+- Set the GAP name before advertising.
+- Prefer primary/name-only advertising with payload kept under 31 bytes.
+- Let centrals discover NUS via GATT discovery after connecting instead of forcing a large advertisement payload.
+- Assume only one central connection at a time.
+
+Wire protocol:
+- Use newline-delimited UTF-8 JSON over NUS.
+- RX should accumulate bytes, split complete packets on `\n` or `\r`, decode UTF-8, then parse JSON.
+- TX should JSON-encode each response and append `\n`.
+- Set the RX characteristic buffer to `1024` bytes with append mode when possible.
+- Chunk TX notifications at about `100` bytes.
+
+Command and approval behavior:
+- `status` should return a structured status ack with `ack`, `ok`, `n`, and `data` fields.
+- `name`, `owner`, and `unpair` can return simple `ok: true` acks.
+- A packet containing `prompt.id` should activate approval mode.
+- Approval decisions should be sent as `{"cmd":"permission","id":prompt_id,"decision":"once"}` or `{"cmd":"permission","id":prompt_id,"decision":"deny"}`.
+
+Button mapping:
+- rotate left / left key: `19`
+- rotate right / right key: `20`
+- enter / press key: `10`
+- back key: `27`
+- duplicate/system back key: `411`, ignore it
+- In approval mode, rotate toggles approve/deny and press confirms. Without an active prompt, press can send a status response.
+
+Screen and UI facts:
+- Prefer `peripherals.screen.screen_resolution` when available.
+- Use `320x240` as the active baseline fallback resolution.
+- Treat the older `240x135` fallback from broken diagnostics as historical, not the default for new code.
+- Size LVGL labels from the screen width and use circular scrolling for long text.
+- Known usable fonts include `font_ascii_bold_22`, `font_ascii_18`, and `font_ascii_14`.
 
 ### 1. Use A Dedicated App Folder
 
@@ -207,6 +264,7 @@ Read `references/vobot-d1-getting-started.md` first when:
 - you need to confirm the resource path rule
 - you need to double-check the lifecycle example
 - you need to explain Developer Mode or the Thonny connection flow
+- you need to generate or debug BLE NUS, approval UI, Claude D1 Buddy, or BLE probe behavior
 
 ## Errors To Avoid
 
@@ -216,6 +274,9 @@ Do not:
 - delete the `apps` directory itself; only remove the target app folder when uninstalling
 - generate an overly complex project when the user only asked for a minimal demo
 - ignore consistency between `NAME` and resource paths
+- present BLE OTA, BLE file upload, retransmission, or throughput tuning as verified by the local BLE baseline
+- reintroduce the old `aioble.Characteristic(...).written()` RX path for the verified BLE NUS baseline
+- repeatedly register the same GATT services during app re-entry
 
 ## Success Criteria
 
